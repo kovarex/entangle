@@ -124,6 +124,11 @@ struct _EntangleCameraManager
     gboolean taskCapture;
     gboolean taskPreview;
     gboolean taskActive;
+
+    /* Script to run as soon as the current preview has stopped */
+    EntangleScript *pendingScript;
+    /* Whether to go back to preview once the script completes */
+    gboolean resumePreview;
     gboolean taskProcessEvents;
     char *deleteImageDup;
     gboolean syncCapture;
@@ -629,7 +634,7 @@ do_capture_widget_sensitivity(EntangleCameraManager *manager)
         gtk_widget_get_sensitive(GTK_WIDGET(manager->titlebarButtonCancel)));
 
     g_simple_action_set_enabled(G_SIMPLE_ACTION(actionSession),
-                                !manager->taskActive);
+                                !manager->taskActive || manager->taskPreview);
     g_simple_action_set_enabled(G_SIMPLE_ACTION(actionConnect),
                                 manager->camera ? FALSE : TRUE);
     g_simple_action_set_enabled(
@@ -1384,6 +1389,7 @@ entangle_camera_manager_finalize(GObject *object)
     g_object_unref(manager->monitorCancel);
     g_object_unref(manager->taskCancel);
     g_object_unref(manager->taskConfirm);
+    g_clear_object(&manager->pendingScript);
 
     if (manager->sigPrefsNotify)
         g_signal_handler_disconnect(manager->prefs, manager->sigPrefsNotify);
@@ -1654,16 +1660,43 @@ do_entangle_camera_manager_script_finish(GObject *src,
     g_return_if_fail(ENTANGLE_IS_CAMERA_MANAGER(opaque));
     EntangleScript *script = ENTANGLE_SCRIPT(src);
     EntangleCameraManager *manager = ENTANGLE_CAMERA_MANAGER(opaque);
+    EntanglePreferences *prefs =
+        entangle_camera_manager_get_preferences(manager);
     GError *error = NULL;
+    gboolean resume = manager->resumePreview;
+
+    manager->resumePreview = FALSE;
 
     if (!entangle_script_execute_finish(script, res, &error)) {
         do_camera_task_error(manager, _("Script"), error);
         if (error)
             g_error_free(error);
+        resume = FALSE;
     }
+
+    if (!manager->camera || g_cancellable_is_cancelled(manager->taskCancel) ||
+        !entangle_preferences_capture_get_continuous_preview(prefs))
+        resume = FALSE;
 
     do_camera_task_complete(manager);
     g_object_unref(script);
+
+    if (resume) {
+        gtk_toggle_button_set_active(manager->titlebarButtonPreview, TRUE);
+        gtk_toggle_button_set_active(manager->toolbarButtonPreview, TRUE);
+        entangle_camera_manager_preview_begin(manager);
+    }
+}
+
+static void
+do_camera_manager_run_script(EntangleCameraManager *manager,
+                             EntangleScript *script)
+{
+    /* Takes ownership of the script reference */
+    entangle_script_execute_async(script, manager->automata,
+                                  manager->taskCancel,
+                                  do_entangle_camera_manager_script_finish,
+                                  manager);
 }
 
 void
@@ -1679,7 +1712,21 @@ entangle_camera_manager_capture(EntangleCameraManager *manager)
         return;
 
     if (manager->taskPreview) {
-        if (entangle_preferences_capture_get_continuous_preview(prefs) &&
+        EntangleScript *script;
+
+        /* Already stopping the preview in order to run a script */
+        if (manager->pendingScript)
+            return;
+
+        script = entangle_script_config_get_selected(manager->scriptConfig);
+        if (script) {
+            /* The script needs exclusive use of the camera, so stop
+             * the preview. The script is started from the preview
+             * completion callback */
+            manager->pendingScript = script;
+            g_cancellable_cancel(manager->taskCancel);
+        } else if (
+            entangle_preferences_capture_get_continuous_preview(prefs) &&
             entangle_preferences_capture_get_electronic_shutter(prefs))
             manager->taskCapture = TRUE;
         else
@@ -1694,9 +1741,7 @@ entangle_camera_manager_capture(EntangleCameraManager *manager)
 
         script = entangle_script_config_get_selected(manager->scriptConfig);
         if (script)
-            entangle_script_execute_async(
-                script, manager->automata, manager->taskCancel,
-                do_entangle_camera_manager_script_finish, manager);
+            do_camera_manager_run_script(manager, script);
         else
             entangle_camera_automata_capture_async(
                 manager->automata, manager->taskCancel,
@@ -1718,8 +1763,32 @@ do_entangle_camera_manager_preview_finish(GObject *src,
         entangle_camera_manager_get_preferences(manager);
     GError *error = NULL;
 
+    EntangleScript *script = manager->pendingScript;
+
+    manager->pendingScript = NULL;
+
     if (!entangle_camera_automata_preview_finish(automata, res, &error)) {
         do_camera_task_error(manager, _("Preview"), error);
+    }
+
+    if (script) {
+        if (!error && manager->camera) {
+            gtk_toggle_button_set_active(manager->titlebarButtonPreview, FALSE);
+            gtk_toggle_button_set_active(manager->toolbarButtonPreview, FALSE);
+
+            /* Switch directly from the preview task to the capture
+             * task, without resuming event monitoring in between */
+            g_cancellable_reset(manager->taskConfirm);
+            g_cancellable_reset(manager->taskCancel);
+            manager->taskPreview = FALSE;
+            manager->taskCapture = TRUE;
+            manager->resumePreview = TRUE;
+            do_capture_widget_sensitivity(manager);
+
+            do_camera_manager_run_script(manager, script);
+            return;
+        }
+        g_object_unref(script);
     }
 
     if (!error && manager->camera &&
@@ -1771,6 +1840,7 @@ entangle_camera_manager_preview_cancel(EntangleCameraManager *manager)
     if (manager->taskPreview) {
         ENTANGLE_DEBUG("Cancelling capture operation");
         g_cancellable_cancel(manager->taskCancel);
+        g_clear_object(&manager->pendingScript);
 
         media = entangle_session_browser_get_selected_media(
             manager->sessionBrowser);
