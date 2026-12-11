@@ -1,0 +1,4 @@
+/entangle/
+/src/
+/pkg/
+*.pkg.tar.*
