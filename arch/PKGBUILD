@@ -10,7 +10,7 @@ url="https://github.com/kovarex/entangle"
 license=(GPL-3.0-or-later)
 depends=(dbus-glib gdk-pixbuf2 gtk3 libgphoto2 libgudev gobject-introspection lcms2
          libpeas libgexiv2 libraw adwaita-icon-theme gstreamer itstool gst-plugins-base-libs)
-makedepends=(git intltool meson glib2-devel)
+makedepends=(git intltool meson glib2-devel gtk-doc)
 provides=(entangle)
 conflicts=(entangle entangle-git)
 options=(!debug)
