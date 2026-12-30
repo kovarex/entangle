@@ -6,6 +6,27 @@
      :target: https://translate.fedoraproject.org/engage/entangle/
      :alt: Translation status
 
+About this fork
+===============
+
+This is a fork of Entangle (https://gitlab.com/entangle/entangle) with
+these changes on the ``preview-with-scripts`` branch:
+
+* Capturing while live preview is running now runs the script selected
+  in the Automation panel (for example the Repeat Shooter plugin)
+  instead of taking a single image, then returns to live preview when
+  "Continue preview mode after capture" is enabled.
+* The session folder can be changed while live preview is running.
+
+On Arch Linux, build and install it with::
+
+  git clone https://github.com/kovarex/entangle.git
+  cd entangle/arch
+  makepkg -si
+
+The package is called ``entangle-kovarex`` and replaces ``entangle`` or
+``entangle-git``.
+
 ===========================================
 Entangle: Tethered Camera Control & Capture
 ===========================================
